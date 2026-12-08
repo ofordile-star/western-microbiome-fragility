@@ -1,12 +1,33 @@
-"""config.py -- paths for the symbiotic-intelligence / network-resilience analysis package.
-Inputs (folder given by env SI_DATA, default ../data):  mb_full.rds  and  Adverse_Events.csv   (same files as the EcoCollapse package)
-Outputs: SI_OUT (default ../work). Intermediate pickles go in <SI_OUT>; result tables/figures go in <SI_OUT>/out.
-Every script imports this module; importing it changes the working directory to SI_OUT."""
+"""config.py -- single configuration for all Python scripts (manuscripts A and B).
+Input search order (first folder that holds mb_full.rds):
+  1. environment variable IHAT_DATA (or SI_DATA)   2. <repo>/data   3. Desktop/IHAT_Paper2_RDS   4. Desktop (also the OneDrive Desktop)
+Adverse events: 'Adverse_Events.csv' or 'Adverse Events.csv' in the same folders.
+species_cols.rds (made by 01_DataPrep.R) is needed by manuscript A only; manuscript B scripts do not use it.
+Outputs: environment variable IHAT_OUT (or SI_OUT), default <repo>. Subfolders derived/, results/, figures/, work/.
+Manuscript B scripts expect the working directory to be WORK (pickles in WORK, tables and figures in WORK/out); importing this module
+therefore changes the working directory to WORK. Manuscript A scripts use absolute paths from this module."""
 import os
-SCRIPTS=os.path.dirname(os.path.abspath(__file__)); PKG=os.path.abspath(os.path.join(SCRIPTS,'..'))
-DATA=os.environ.get('SI_DATA',os.path.join(PKG,'data')); WORK=os.path.abspath(os.environ.get('SI_OUT',os.path.join(PKG,'work')))
-MB_RDS=os.path.join(DATA,'mb_full.rds')
-AE_CSV=next((p for p in (os.path.join(DATA,'Adverse_Events.csv'),os.path.join(DATA,'Adverse Events.csv')) if os.path.exists(p)),None)
-if not os.path.exists(MB_RDS) or AE_CSV is None: raise SystemExit('Need mb_full.rds and Adverse_Events.csv in '+DATA+' (set SI_DATA).')
-os.makedirs(os.path.join(WORK,'out'),exist_ok=True); os.chdir(WORK)
-def read(name): return open(os.path.join(SCRIPTS,name)).read()
+SCRIPTS = os.path.dirname(os.path.abspath(__file__)); PKG_DIR = PKG = os.path.abspath(os.path.join(SCRIPTS, '..')) if os.path.basename(SCRIPTS) == 'scripts' else SCRIPTS
+OUT_DIR = os.path.abspath(os.environ.get('IHAT_OUT') or os.environ.get('SI_OUT') or PKG_DIR)
+_home = os.environ.get('USERPROFILE') or os.environ.get('HOME') or os.path.expanduser('~')
+_desk = [os.path.join(_home, 'Desktop'), os.path.join(_home, 'OneDrive', 'Desktop')]
+_cand = [os.environ.get('IHAT_DATA', ''), os.environ.get('SI_DATA', ''), os.path.join(PKG_DIR, 'data')] + [os.path.join(d, 'IHAT_Paper2_RDS') for d in _desk] + _desk
+_cand = [c for i, c in enumerate(_cand) if c and os.path.isdir(c) and c not in _cand[:i]]
+_rds = [c for c in _cand if os.path.exists(os.path.join(c, 'mb_full.rds'))]
+if not _rds: raise SystemExit('mb_full.rds not found. Searched: ' + '; '.join(_cand) + '. Set IHAT_DATA to its folder.')
+DATA_DIR = DATA = _rds[0]
+_ae = [os.path.join(c, n) for c in [DATA_DIR] + _cand for n in ('Adverse_Events.csv', 'Adverse Events.csv') if os.path.exists(os.path.join(c, n))]
+if not _ae: raise SystemExit('Adverse_Events.csv not found. Searched: ' + '; '.join(_cand))
+AE_FILE = AE_CSV = _ae[0]
+def _find(name):
+    for c in _cand:
+        p = os.path.join(c, name)
+        if os.path.exists(p): return p
+    return None
+ASV_COUNTS = _find('r1only_asv_counts.tsv'); ASV_MANIFEST = _find('r1only_manifest_used.tsv')   # optional (A, step 09)
+MB_FULL = MB_RDS = os.path.join(DATA_DIR, 'mb_full.rds')
+SPECIES = os.path.join(DATA_DIR, 'species_cols.rds')                                              # A only
+DERIVED, RESULTS, FIGURES, WORK = [os.path.join(OUT_DIR, x) for x in ('derived', 'results', 'figures', 'work')]
+for _d in (DERIVED, RESULTS, FIGURES, WORK, os.path.join(WORK, 'out')): os.makedirs(_d, exist_ok=True)
+os.chdir(WORK)
+def read(name): return open(os.path.join(SCRIPTS, name)).read()
