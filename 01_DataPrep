@@ -21,9 +21,30 @@ if ("MASS" %in% loadedNamespaces()) select <- dplyr::select
 # --------------------------------------------------------------------------- #
 # PATHS — update as needed
 # --------------------------------------------------------------------------- #
-microbiome_path <- "C:/Users/oofordile/Desktop/Merged_Illness_Cohorts_WithBiomarkers.csv"
-ae_path         <- "C:/Users/oofordile/Desktop/Adverse Events.csv"
-rds_dir         <- "C:/Users/oofordile/Desktop/IHAT_Paper2_RDS/"
+# ---- Input and output locations (no hard-coded user paths) -------------------
+# Put the three input files in <repo>/data, or set IHAT_DATA to the folder that holds them.
+# Merged_Illness_Cohorts_WithBiomarkers.csv and Adverse Events.csv: Mendeley Data, doi:10.17632/fr5p4cgc7j.2
+# The .rds files this script builds are written to IHAT_OUT (default: <repo>/data).
+SCRIPT_DIR <- if (exists("SCRIPT_DIR")) SCRIPT_DIR else {
+  a <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
+  if (length(a)) dirname(normalizePath(a[1], winslash = "/")) else getwd()
+}
+PKG_DIR <- normalizePath(file.path(SCRIPT_DIR, ".."), winslash = "/", mustWork = FALSE)
+home    <- Sys.getenv("USERPROFILE", unset = Sys.getenv("HOME"))
+cand    <- c(Sys.getenv("IHAT_DATA", unset = ""), file.path(PKG_DIR, "data"),
+             file.path(home, "Desktop", "IHAT_Paper2_RDS"), file.path(home, "Desktop"))
+cand    <- unique(cand[nzchar(cand) & dir.exists(cand)])
+find_in <- function(nms) {
+  f <- unlist(lapply(cand, function(d) Filter(file.exists, file.path(d, nms))))
+  if (!length(f)) stop(nms[1], " not found. Searched: ", paste(cand, collapse = "; "),
+                       ". Set IHAT_DATA to the folder that holds it.")
+  f[1]
+}
+microbiome_path <- find_in("Merged_Illness_Cohorts_WithBiomarkers.csv")
+ae_path         <- find_in(c("Adverse Events.csv", "Adverse_Events.csv"))
+rds_dir         <- file.path(Sys.getenv("IHAT_OUT", unset = file.path(PKG_DIR, "data")), "")
+dir.create(rds_dir, showWarnings = FALSE, recursive = TRUE)
+message("Inputs:\n  ", microbiome_path, "\n  ", ae_path, "\nRDS output: ", rds_dir)
 
 dir.create(rds_dir, showWarnings = FALSE)
 
