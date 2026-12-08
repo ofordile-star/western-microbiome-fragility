@@ -1,0 +1,12 @@
+"""config.py -- paths for the symbiotic-intelligence / network-resilience analysis package.
+Inputs (folder given by env SI_DATA, default ../data):  mb_full.rds  and  Adverse_Events.csv   (same files as the EcoCollapse package)
+Outputs: SI_OUT (default ../work). Intermediate pickles go in <SI_OUT>; result tables/figures go in <SI_OUT>/out.
+Every script imports this module; importing it changes the working directory to SI_OUT."""
+import os
+SCRIPTS=os.path.dirname(os.path.abspath(__file__)); PKG=os.path.abspath(os.path.join(SCRIPTS,'..'))
+DATA=os.environ.get('SI_DATA',os.path.join(PKG,'data')); WORK=os.path.abspath(os.environ.get('SI_OUT',os.path.join(PKG,'work')))
+MB_RDS=os.path.join(DATA,'mb_full.rds')
+AE_CSV=next((p for p in (os.path.join(DATA,'Adverse_Events.csv'),os.path.join(DATA,'Adverse Events.csv')) if os.path.exists(p)),None)
+if not os.path.exists(MB_RDS) or AE_CSV is None: raise SystemExit('Need mb_full.rds and Adverse_Events.csv in '+DATA+' (set SI_DATA).')
+os.makedirs(os.path.join(WORK,'out'),exist_ok=True); os.chdir(WORK)
+def read(name): return open(os.path.join(SCRIPTS,name)).read()
