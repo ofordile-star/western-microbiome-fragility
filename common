@@ -1,0 +1,14 @@
+import pandas as pd, numpy as np, warnings; warnings.filterwarnings('ignore')
+d=pd.read_pickle('d85.pkl'); mb=pd.read_pickle('mb.pkl'); sp=list(pd.read_pickle('sp.pkl'))
+X=d[sp].values.astype(float)
+def clr(M,pc=0.5):
+    L=np.log(M+pc); return L-L.mean(1,keepdims=True)
+Cfull=clr(X)
+prev=(X>0).mean(0); keep=prev>=0.10
+spk=[s for s,k in zip(sp,keep) if k]; C=Cfull[:,keep]
+d['recent14']=((d.last_end.notna())&(d.last_end>=71)).astype(int)
+d['ever_ill']=(d.grp!='never').astype(int); d['post_any']=(d.post_n>0).astype(int)
+# covariates
+cov=pd.DataFrame({'age':d.age_enrolment,'sex':d.gender_n,'haz':d.HAZ_enrolment.fillna(d.HAZ_enrolment.median()),
+ 'iron':(d.iron_arm=='treatment').astype(int),'dry':(d.season=='dry').astype(int),'depth':d.depth})
+cov=pd.concat([cov,pd.get_dummies(d.location,prefix='loc',drop_first=True).astype(int)],axis=1); cov.index=d.index
