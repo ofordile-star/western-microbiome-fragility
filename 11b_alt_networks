@@ -1,0 +1,232 @@
+"""Sensitivity analysis: does the null for network topology hold under other network estimators?
+Pipeline mirrors 11_global_network / 12_prediction of SI_repro; only the network estimator changes.
+Estimators: glasso (reproduction), SparCC (correlation, compositional), MB (neighbourhood selection).
+Alternative networks are thresholded to the same edge count as the glasso network (440) so that
+density is held constant; a denser variant (2x) is run as a further check.
+Usage:  python 11b_alt_networks.py --mb mb_full.rds --ae Adverse_Events.csv --out results_network_estimators
+Inputs are the same files used by scripts 10-12 (Mendeley Data doi:10.17632/fr5p4cgc7j.2). Requires numpy, pandas, scipy,
+scikit-learn, networkx, pyreadr, joblib. Seeds are fixed. Data preparation (452 children, 224 taxa, CLR with 0.5 pseudocount,
+graphical lasso penalty 0.35 giving 440 edges) is re-derived here and asserted, so the script stops if it does not match the main analysis.
+"""
+import numpy as np, pandas as pd, pyreadr, re, networkx as nx
+from scipy.sparse.csgraph import connected_components
+from scipy import sparse
+from sklearn.covariance import graphical_lasso
+import argparse, os
+_ap = argparse.ArgumentParser(description=__doc__)
+_ap.add_argument('--mb', default='mb_full.rds', help='merged microbiome-host table (RDS), as in the main analysis')
+_ap.add_argument('--ae', default='Adverse_Events.csv', help='adverse events table')
+_ap.add_argument('--out', default='results_network_estimators', help='output directory')
+_ap.add_argument('--quick', action='store_true', help='smoke test: 2 null networks, 1 bootstrap pass (not for reporting)')
+ARGS = _ap.parse_args()
+MB, AE = ARGS.mb, ARGS.ae
+os.makedirs(ARGS.out, exist_ok=True)
+mb=pyreadr.read_r(MB)[None]
+sp=[c for c in mb.columns[12:] if re.search(r'_(<?[0-9.]+)$',c)]; assert len(sp)==488
+mb[sp]=mb[sp].fillna(0)
+ae=pd.read_csv(AE,encoding='latin1').rename(columns={'Randomisation No':'rand_no','Study Day':'sdy'})
+ae['s']=pd.to_datetime(ae['Start date'],dayfirst=True,errors='coerce'); ae['e']=pd.to_datetime(ae['End date'],dayfirst=True,errors='coerce')
+ae['dur']=(ae.e-ae.s).dt.days+1
+inf=ae[ae['AE Infection']==1].copy(); inf['endd']=inf.sdy+inf.dur-1
+pre=inf[inf.sdy<=85].groupby('rand_no').agg(pre_n=('sdy','size'),last_end=('endd','max')).reset_index()
+rec=inf[(inf.sdy<=85)&(inf.endd>=71)].groupby('rand_no').size().rename('recent14').reset_index()
+post=inf[inf.sdy>85].groupby('rand_no').size().rename('post_n').reset_index()
+d85=mb[(mb.timepoints=='D85')&mb.Ill_binary.notna()].copy()
+d=d85.merge(pre,on='rand_no',how='left').merge(post,on='rand_no',how='left').merge(rec,on='rand_no',how='left')
+for c in ['pre_n','post_n','recent14']: d[c]=d[c].fillna(0).astype(int)
+d['recent14']=(d.recent14>0).astype(int); d['post_any']=(d.post_n>0).astype(int)
+X85=d[sp].values.astype(float)
+keep=(X85>0).mean(0)>=0.10
+spk=[s for s,k in zip(sp,keep) if k]
+def clr(X): 
+    L=np.log(X+0.5); return L-L.mean(1,keepdims=True)
+C=clr(X85)[:,keep]
+
+import sys, json, warnings
+warnings.filterwarnings('ignore')
+from sklearn.linear_model import LogisticRegression, Lasso
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.model_selection import StratifiedKFold
+from sklearn.metrics import roc_auc_score
+from joblib import Parallel, delayed
+
+N_EDGES = 440
+rng = np.random.default_rng(11)
+
+# ---------------- estimators ----------------
+def glasso_net(Cm, alpha=0.35):
+    Z = (Cm - Cm.mean(0)) / Cm.std(0); S = np.corrcoef(Z.T)
+    _, P = graphical_lasso(S, alpha=alpha, max_iter=300, tol=1e-3)
+    A = (np.abs(P) > 1e-6).astype(int); np.fill_diagonal(A, 0); return A
+
+def top_edges(W, k):
+    p = W.shape[0]; iu = np.triu_indices(p, 1); v = np.abs(W[iu]); v = np.nan_to_num(v)
+    idx = np.argsort(-v)[:k]; A = np.zeros((p, p), int)
+    A[iu[0][idx], iu[1][idx]] = 1; A = A + A.T; return A
+
+def sparcc_cor(counts, n_boot=20, th=0.1, xiter=10, seed=0):
+    g = np.random.default_rng(seed); D = counts.shape[1]; cors = []
+    for b in range(n_boot):
+        f = np.array([g.dirichlet(r + 0.5) for r in counts])
+        L = np.log(f); V = np.cov(L.T); dv = np.diag(V)
+        T = dv[:, None] + dv[None, :] - 2 * V
+        Aex = np.ones((D, D)) - np.eye(D)
+        for it in range(xiter + 1):
+            M = Aex + np.diag(Aex.sum(1))
+            vec = (T * Aex).sum(1)
+            w2 = np.maximum(np.linalg.solve(M, vec), 1e-4)
+            cov = (w2[:, None] + w2[None, :] - T) / 2
+            cor = np.clip(cov / np.sqrt(np.outer(w2, w2)), -1, 1)
+            if it == xiter: break
+            c2 = np.abs(cor) * Aex; i, j = np.unravel_index(np.argmax(c2), c2.shape)
+            if c2[i, j] <= th: break
+            Aex[i, j] = Aex[j, i] = 0
+        cors.append(cor)
+    return np.median(cors, axis=0)
+
+def sparcc_net(counts_all, keepmask, k):
+    R = sparcc_cor(counts_all)[np.ix_(keepmask, keepmask)]; np.fill_diagonal(R, 0)
+    return top_edges(R, k), R
+
+def mb_net(Cm, k):
+    Z = (Cm - Cm.mean(0)) / Cm.std(0); p = Z.shape[1]
+    def graph(alpha):
+        B = np.zeros((p, p))
+        for j in range(p):
+            idx = np.arange(p) != j
+            B[j, idx] = Lasso(alpha=alpha, max_iter=2000, tol=1e-4).fit(Z[:, idx], Z[:, j]).coef_
+        A = ((B != 0) | (B.T != 0)).astype(int); np.fill_diagonal(A, 0); return A
+    lo, hi = 0.01, 0.6
+    for _ in range(14):
+        mid = np.sqrt(lo * hi); A = graph(mid)
+        if A.sum() // 2 > k: lo = mid
+        else: hi = mid
+    return graph(hi), hi
+
+# ---------------- per-child features (as script 11) ----------------
+def lcc(Am, keepmask):
+    sub = Am[np.ix_(keepmask, keepmask)]
+    if sub.shape[0] == 0: return 0
+    nc, lab = connected_components(sparse.csr_matrix(sub), directed=False); return np.bincount(lab).max()
+def robust(Am, present, score, steps=10):
+    idx = np.where(present)[0]
+    if len(idx) < 10: return np.nan
+    ordr = idx[np.argsort(-score[idx], kind='stable')]; vals = []
+    for f in np.linspace(0, 0.5, steps + 1):
+        kk = int(round(f * len(idx))); m = present.copy(); m[ordr[:kk]] = False
+        vals.append(lcc(Am, m) / len(idx))
+    return float(np.mean(vals))
+def child_feats(Am, mid, Pres, degv):
+    out = []; hub = degv >= np.quantile(degv, 0.9)
+    for r in Pres:
+        idx = np.where(r)[0]; sub = Am[np.ix_(idx, idx)]; n = len(idx)
+        dens = sub.sum() / (n * (n - 1)); md = sub.sum(1).mean()
+        cnt = np.bincount(mid[idx], minlength=mid.max() + 1); q = cnt / cnt.sum()
+        ev = np.exp(-(q[q > 0] * np.log(q[q > 0])).sum())
+        out.append((dens, md, hub[idx].mean(), ev, robust(Am, r, degv)))
+    return np.array(out)
+FEATS = ['density', 'meandeg', 'hubfrac', 'modeven', 'robust']
+def modules(A):
+    G = nx.from_numpy_array(A); mods = nx.community.louvain_communities(G, seed=1, resolution=1.0)
+    mid = np.zeros(A.shape[0], int)
+    for k, m in enumerate(mods):
+        for s in m: mid[s] = k
+    return mid, nx.community.modularity(G, mods), [len(m) for m in mods if len(m) >= 2]
+def rewire(A, seed):
+    G0 = nx.from_numpy_array(A); ne = G0.number_of_edges()
+    nx.double_edge_swap(G0, nswap=10 * ne, max_tries=200 * ne, seed=int(seed))
+    return nx.to_numpy_array(G0).astype(int)
+
+# ---------------- datasets ----------------
+def make_set(tp):
+    m = mb[(mb.timepoints == tp) & mb.Ill_binary.notna()].copy(); Xm = m[sp].values.astype(float)
+    cv = pd.DataFrame({'age': m.age_enrolment, 'sex': m.gender_n, 'iron': (m.iron_arm == 'treatment').astype(int),
+                       'dry': (m.season == 'dry').astype(int), 'depth': np.log(Xm.sum(1))}, index=m.index)
+    cv['haz'] = m.HAZ_enrolment.fillna(m.HAZ_enrolment.median())
+    cv = pd.concat([cv, pd.get_dummies(m.location, prefix='loc', drop_first=True).astype(int)], axis=1)
+    return dict(m=m, cv=cv, Pr=(Xm[:, keep] > 0), q0=(Xm > 0).sum(1).astype(float), y=m.Ill_binary.astype(int).values)
+SETS = {'D1': make_set('D1'), 'D15': make_set('D15'), 'D85': make_set('D85')}
+assert [len(SETS[k]['y']) for k in ['D1', 'D15', 'D85']] == [516, 408, 452], [len(SETS[k]['y']) for k in SETS]
+dd = d.copy(); assert (dd.rand_no.values == SETS['D85']['m'].rand_no.values).all()
+extra85 = np.c_[dd.pre_n.values, dd.recent14.values].astype(float)
+ANALYSES = [('D1 -> any infection', 'D1', SETS['D1']['y'], None),
+            ('D15 -> any infection', 'D15', SETS['D15']['y'], None),
+            ('D85 <-> ever ill (retrospective)', 'D85', SETS['D85']['y'], None),
+            ('D85 -> infection after D85', 'D85', dd.post_any.values, extra85)]
+
+def zs(a):
+    a = np.asarray(a, float); a = a.reshape(len(a), -1); s = a.std(0); return (a - a.mean(0)) / np.where(s > 0, s, 1)
+def oof(F, y, reps=30, C=0.3):
+    F = np.asarray(F, float); pr = np.zeros((reps, len(y))); aucs = []
+    for r in range(reps):
+        for tr, te in StratifiedKFold(5, shuffle=True, random_state=r).split(F, y):
+            mdl = make_pipeline(StandardScaler(), LogisticRegression(C=C, max_iter=3000)).fit(F[tr], y[tr])
+            pr[r, te] = mdl.decision_function(F[te])
+        aucs.append(roc_auc_score(y, pr[r]))
+    return np.array(aucs), pr.mean(0)
+def boot_diff(y, pa, pb, B=1000, seed=3):
+    B = 50 if ARGS.quick else B
+    g = np.random.default_rng(seed); n = len(y); out = []
+    for _ in range(B):
+        i = g.integers(0, n, n)
+        if y[i].min() == y[i].max(): continue
+        out.append(roc_auc_score(y[i], pb[i]) - roc_auc_score(y[i], pa[i]))
+    return np.mean(out), np.percentile(out, 2.5), np.percentile(out, 97.5)
+
+def evaluate(name, A, n_null=20):
+    n_null = 2 if ARGS.quick else n_null
+    mid, Q, msz = modules(A); deg = A.sum(1).astype(float)
+    nulls = [rewire(A, rng.integers(1e9)) for _ in range(n_null)]
+    rows = []; ov = []
+    for aname, tp, y, ex in ANALYSES:
+        s = SETS[tp]; base = zs(s['cv'].values.astype(float))
+        if ex is not None: base = np.c_[base, zs(ex)]
+        q0 = zs(s['q0']); NF = child_feats(A, mid, s['Pr'], deg)
+        ok = ~np.isnan(NF).any(1); assert ok.all()
+        ref_a, ref_p = oof(np.c_[base, q0], y)
+        net_a, net_p = oof(np.c_[base, q0, NF], y)
+        res_NF = NF.copy()
+        Zr = np.c_[np.ones(len(y)), q0, q0 ** 2, base]
+        for j in range(NF.shape[1]):
+            res_NF[:, j] = NF[:, j] - Zr @ np.linalg.lstsq(Zr, NF[:, j], rcond=None)[0]
+        resid_a, resid_p = oof(np.c_[base, q0, res_NF], y)
+        dm = boot_diff(y, ref_p, net_p); dr = boot_diff(y, ref_p, resid_p)
+        # null networks
+        def one(An, k):
+            Fn = child_feats(An, mid, s['Pr'], An.sum(1).astype(float))
+            return oof(np.c_[base, q0, Fn], y, reps=8)[0].mean()
+        gain = Parallel(n_jobs=2)(delayed(one)(An, k) for k, An in enumerate(nulls))
+        obs8 = net_a[:8].mean(); p_null = (1 + sum(g >= obs8 for g in gain)) / (1 + len(gain))
+        # richness overlap
+        r2 = []
+        for j in range(NF.shape[1]):
+            r = np.corrcoef(q0[:, 0], NF[:, j])[0, 1]; r2.append(r ** 2)
+        rows.append(dict(estimator=name, analysis=aname, n=len(y), events=int(y.sum()), edges=int(A.sum() // 2),
+                         modularity=round(Q, 3), n_modules=len(msz), auc_ref=ref_a.mean(), auc_net=net_a.mean(),
+                         d_auc=dm[0], d_lo=dm[1], d_hi=dm[2], auc_resid_net=resid_a.mean(), d_resid=dr[0],
+                         dr_lo=dr[1], dr_hi=dr[2], null_mean_auc=np.mean(gain), p_obs_ge_null=p_null,
+                         **{f'R2_{f}': v for f, v in zip(FEATS, r2)}))
+        print(name, aname, round(ref_a.mean(), 3), round(net_a.mean(), 3), [round(x, 3) for x in dm], flush=True)
+    return rows
+
+if __name__ == '__main__':
+    counts_all = mb[(mb.timepoints == 'D85') & mb.Ill_binary.notna()][sp].values.astype(float)
+    A_gl = glasso_net(C); assert A_gl.sum() // 2 == 440
+    nets = {'glasso (reproduction)': A_gl}
+    A_sp, Rsp = sparcc_net(counts_all, keep, N_EDGES); nets['SparCC, 440 edges'] = A_sp
+    A_mb, a_mb = mb_net(C, N_EDGES); nets['MB neighbourhood, ~440 edges'] = A_mb
+    A_sp2, _ = sparcc_net(counts_all, keep, 2 * N_EDGES); nets['SparCC, 880 edges'] = A_sp2
+    info = {}
+    for k, A in nets.items():
+        inter = (A * A_gl).sum() // 2; uni = ((A + A_gl) > 0).sum() // 2
+        info[k] = dict(edges=int(A.sum() // 2), jaccard_vs_glasso=round(inter / uni, 3), shared=int(inter),
+                       isolated=int((A.sum(1) == 0).sum()))
+        print(k, info[k], flush=True)
+    json.dump(info, open(os.path.join(ARGS.out, 'network_overlap.json'), 'w'), indent=1)
+    allrows = []
+    for k, A in nets.items():
+        allrows += evaluate(k, A)
+        pd.DataFrame(allrows).to_csv(os.path.join(ARGS.out,'network_estimator_results.csv'), index=False)
+    np.save(os.path.join(ARGS.out,'A_sparcc.npy'), A_sp); np.save(os.path.join(ARGS.out,'A_mb.npy'), A_mb)
+    print('done')
