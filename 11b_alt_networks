@@ -3,7 +3,8 @@ Pipeline mirrors 11_global_network / 12_prediction of SI_repro; only the network
 Estimators: glasso (reproduction), SparCC (correlation, compositional), MB (neighbourhood selection).
 Alternative networks are thresholded to the same edge count as the glasso network (440) so that
 density is held constant; a denser variant (2x) is run as a further check.
-Usage:  python 11b_alt_networks.py --mb mb_full.rds --ae Adverse_Events.csv --out results_network_estimators
+Usage:  python 11b_alt_networks.py            (inputs from config.py; output in <work>/out/network_estimators/)
+        python 11b_alt_networks.py --mb mb_full.rds --ae Adverse_Events.csv --out results_network_estimators   (explicit paths)
 Inputs are the same files used by scripts 10-12 (Mendeley Data doi:10.17632/fr5p4cgc7j.2). Requires numpy, pandas, scipy,
 scikit-learn, networkx, pyreadr, joblib. Seeds are fixed. Data preparation (452 children, 224 taxa, CLR with 0.5 pseudocount,
 graphical lasso penalty 0.35 giving 440 edges) is re-derived here and asserted, so the script stops if it does not match the main analysis.
@@ -12,17 +13,27 @@ import numpy as np, pandas as pd, pyreadr, re, networkx as nx
 from scipy.sparse.csgraph import connected_components
 from scipy import sparse
 from sklearn.covariance import graphical_lasso
-import argparse, os
+import argparse, os, sys
+_cwd = os.getcwd()         # config.py may change the working directory, so resolve user-given relative paths against this
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:                       # use the package's config.py when present (works with the network-package and EcoCollapse-package versions)
+    import config
+    _mb = getattr(config, 'MB_RDS', None) or config.MB_FULL
+    _ae = getattr(config, 'AE_CSV', None) or config.AE_FILE
+    _out = os.path.join(config.WORK, 'out', 'network_estimators') if hasattr(config, 'MB_RDS') else os.path.join(config.RESULTS, 'network_estimators')
+except (ImportError, SystemExit, AttributeError):
+    _mb, _ae, _out = 'mb_full.rds', 'Adverse_Events.csv', 'results_network_estimators'
 _ap = argparse.ArgumentParser(description=__doc__)
-_ap.add_argument('--mb', default='mb_full.rds', help='merged microbiome-host table (RDS), as in the main analysis')
-_ap.add_argument('--ae', default='Adverse_Events.csv', help='adverse events table')
-_ap.add_argument('--out', default='results_network_estimators', help='output directory')
+_ap.add_argument('--mb', default=_mb, help='merged microbiome-host table (RDS), as in the main analysis')
+_ap.add_argument('--ae', default=_ae, help='adverse events table')
+_ap.add_argument('--out', default=_out, help='output directory')
 _ap.add_argument('--quick', action='store_true', help='smoke test: 2 null networks, 1 bootstrap pass (not for reporting)')
 ARGS = _ap.parse_args()
-MB, AE = ARGS.mb, ARGS.ae
+MB, AE = (os.path.join(_cwd, ARGS.mb), os.path.join(_cwd, ARGS.ae))
+ARGS.out = os.path.join(_cwd, ARGS.out)
 os.makedirs(ARGS.out, exist_ok=True)
 mb=pyreadr.read_r(MB)[None]
-sp=[c for c in mb.columns[12:] if re.search(r'_(<?[0-9.]+)$',c)]; assert len(sp)==488
+sp=[c for c in mb.columns[12:] if re.search(r'_(<?[0-9.]+)$',c)]; assert len(sp)==488, f'expected 488 species columns, found {len(sp)}: is this the main-analysis mb_full.rds?'
 mb[sp]=mb[sp].fillna(0)
 ae=pd.read_csv(AE,encoding='latin1').rename(columns={'Randomisation No':'rand_no','Study Day':'sdy'})
 ae['s']=pd.to_datetime(ae['Start date'],dayfirst=True,errors='coerce'); ae['e']=pd.to_datetime(ae['End date'],dayfirst=True,errors='coerce')
@@ -147,8 +158,8 @@ def make_set(tp):
     cv = pd.concat([cv, pd.get_dummies(m.location, prefix='loc', drop_first=True).astype(int)], axis=1)
     return dict(m=m, cv=cv, Pr=(Xm[:, keep] > 0), q0=(Xm > 0).sum(1).astype(float), y=m.Ill_binary.astype(int).values)
 SETS = {'D1': make_set('D1'), 'D15': make_set('D15'), 'D85': make_set('D85')}
-assert [len(SETS[k]['y']) for k in ['D1', 'D15', 'D85']] == [516, 408, 452], [len(SETS[k]['y']) for k in SETS]
-dd = d.copy(); assert (dd.rand_no.values == SETS['D85']['m'].rand_no.values).all()
+assert [len(SETS[k]['y']) for k in ['D1', 'D15', 'D85']] == [516, 408, 452], f"expected 516/408/452 children, found {[len(SETS[k]['y']) for k in SETS]}"
+dd = d.copy(); assert (dd.rand_no.values == SETS['D85']['m'].rand_no.values).all(), 'day-85 row order differs between the two data preparations'
 extra85 = np.c_[dd.pre_n.values, dd.recent14.values].astype(float)
 ANALYSES = [('D1 -> any infection', 'D1', SETS['D1']['y'], None),
             ('D15 -> any infection', 'D15', SETS['D15']['y'], None),
@@ -183,7 +194,7 @@ def evaluate(name, A, n_null=20):
         s = SETS[tp]; base = zs(s['cv'].values.astype(float))
         if ex is not None: base = np.c_[base, zs(ex)]
         q0 = zs(s['q0']); NF = child_feats(A, mid, s['Pr'], deg)
-        ok = ~np.isnan(NF).any(1); assert ok.all()
+        assert not np.isnan(NF).any(), 'NaN in per-child network features'
         ref_a, ref_p = oof(np.c_[base, q0], y)
         net_a, net_p = oof(np.c_[base, q0, NF], y)
         res_NF = NF.copy()
@@ -212,11 +223,15 @@ def evaluate(name, A, n_null=20):
 
 if __name__ == '__main__':
     counts_all = mb[(mb.timepoints == 'D85') & mb.Ill_binary.notna()][sp].values.astype(float)
-    A_gl = glasso_net(C); assert A_gl.sum() // 2 == 440
+    A_gl = glasso_net(C)
+    _ne = A_gl.sum() // 2
+    assert abs(_ne - 440) <= 3, f'graphical lasso gave {_ne} edges, expected about 440 (the main analysis); check that the input files are the main-analysis ones'
+    if _ne != 440: print(f'NOTE: graphical lasso gave {_ne} edges instead of 440 (solver differences between scikit-learn versions, here {__import__("sklearn").__version__}); alternative networks are still matched to 440 edges as in the published analysis.', flush=True)
     nets = {'glasso (reproduction)': A_gl}
-    A_sp, Rsp = sparcc_net(counts_all, keep, N_EDGES); nets['SparCC, 440 edges'] = A_sp
+    Rsp = sparcc_cor(counts_all)[np.ix_(keep, keep)]; np.fill_diagonal(Rsp, 0)   # SparCC computed once, thresholded twice
+    A_sp = top_edges(Rsp, N_EDGES); nets['SparCC, 440 edges'] = A_sp
     A_mb, a_mb = mb_net(C, N_EDGES); nets['MB neighbourhood, ~440 edges'] = A_mb
-    A_sp2, _ = sparcc_net(counts_all, keep, 2 * N_EDGES); nets['SparCC, 880 edges'] = A_sp2
+    A_sp2 = top_edges(Rsp, 2 * N_EDGES); nets['SparCC, 880 edges'] = A_sp2
     info = {}
     for k, A in nets.items():
         inter = (A * A_gl).sum() // 2; uni = ((A + A_gl) > 0).sum() // 2
