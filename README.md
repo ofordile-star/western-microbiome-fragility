@@ -55,7 +55,7 @@ Run in numerical order.
 | `06_figure_statistics.py` | Effect sizes, species-subset anatomy, burden and recovery tables |
 | `07_make_figures.py` | Figures 1–4 and Fig. S1 |
 | `08_check_expected.py` | Compare regenerated numbers with the manuscript (exit 0 = all pass) |
-| `09_asv_replication.py` | Independent replication of the day-85 richness–infection association with the R1-only ASV table |
+| `09_asv_replication.R` | Independent replication of the day-85 richness–infection association with the R1-only ASV table |
 
 ## Manuscript B: scripts 10–18
 
@@ -78,8 +78,8 @@ Run in numerical order; `11b` can be run at any point after the inputs are in pl
 
 It rebuilds the day-85 network from the same inputs as scripts 10–12 and compares it with the two alternative estimators. Per-child features, covariates, repeated five-fold cross-validation, bootstrap intervals and degree-preserving null networks follow script 12.
 
-    python scripts/11b_alt_networks.py           # inputs from config.py; writes <WORK>/out/network_estimators/
-    python scripts/11b_alt_networks.py --mb mb_full.rds --ae Adverse_Events.csv --out results_network_estimators
+    python 11b_alt_networks.py           # inputs from config.py; writes <WORK>/out/network_estimators/
+    python 11b_alt_networks.py --mb mb_full.rds --ae Adverse_Events.csv --out results_network_estimators
 
 Outputs: `network_estimator_results.csv` (Supplementary Table S9) and `network_overlap.json` (edge counts and Jaccard overlap with the graphical-lasso network). The script stops if the data do not match the main analysis (452 children, 488 species columns). `--quick` is a smoke test only. Empirical null p values are redrawn each run and vary slightly.
 
