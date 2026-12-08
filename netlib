@@ -1,0 +1,37 @@
+import numpy as np, pandas as pd, networkx as nx
+from sklearn.covariance import graphical_lasso
+from scipy.sparse.csgraph import connected_components
+from scipy import sparse
+def fit(Cm,alpha):
+    Z=(Cm-Cm.mean(0))/Cm.std(0); S=np.corrcoef(Z.T)
+    _,P=graphical_lasso(S,alpha=alpha,max_iter=300,tol=1e-3)
+    A=(np.abs(P)>1e-6).astype(int); np.fill_diagonal(A,0)
+    pc=-P/np.sqrt(np.outer(np.diag(P),np.diag(P))); np.fill_diagonal(pc,0); pc=pc*A
+    return A,pc
+def lccsize(Am,m):
+    sub=Am[np.ix_(m,m)]
+    if sub.shape[0]==0: return 0
+    return np.bincount(connected_components(sparse.csr_matrix(sub),directed=False)[1]).max()
+def robust(Am,present,score,steps=10):
+    idx=np.where(present)[0]
+    if len(idx)<10: return np.nan
+    ordr=idx[np.argsort(-score[idx])]; v=[]
+    for f in np.linspace(0,0.5,steps+1):
+        k=int(round(f*len(idx))); m=present.copy(); m[ordr[:k]]=False; v.append(lccsize(Am,m)/len(idx))
+    return float(np.mean(v))
+def child_feats(Am,mid,Pres,index):
+    degv=Am.sum(1).astype(float); hub=degv>=np.quantile(degv,0.9); out=[]
+    for r in Pres:
+        idx=np.where(r)[0]; sub=Am[np.ix_(idx,idx)]; n=len(idx)
+        cnt=np.bincount(mid[idx],minlength=mid.max()+1); q=cnt/cnt.sum(); q=q[q>0]
+        out.append((sub.sum()/(n*(n-1)),sub.sum(1).mean(),hub[idx].mean(),np.exp(-(q*np.log(q)).sum()),robust(Am,r,degv)))
+    return pd.DataFrame(out,columns=['net_density','net_meandeg','net_hubfrac','net_modeven','net_robust'],index=index)
+def rewire(Am,rng,nswap=10):
+    G0=nx.from_numpy_array(Am); m=G0.number_of_edges()
+    nx.double_edge_swap(G0,nswap=nswap*m,max_tries=nswap*m*20,seed=int(rng.integers(1e9)))
+    return nx.to_numpy_array(G0).astype(int)
+def netstats(Am):
+    G0=nx.from_numpy_array(Am); p=Am.shape[0]
+    parts=nx.community.louvain_communities(G0,seed=1); Q=nx.community.modularity(G0,parts)
+    degv=Am.sum(1).astype(float); allm=np.ones(p,bool)
+    return dict(edges=Am.sum()//2,modularity=Q,lcc=lccsize(Am,allm)/p,robust=robust(Am,allm,degv),deg_cv=degv.std()/degv.mean() if degv.mean()>0 else np.nan)
