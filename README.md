@@ -85,7 +85,7 @@ Outputs: `network_estimator_results.csv` (Supplementary Table S9) and `network_o
 
 ## Earlier synthesis (scripts 18b–22)
 
-`18b_EcologyTables_MASTER.R` and `19`–`22_Paper_Fig*.R` build the tables and figures of an earlier synthesis manuscript, *Tipping points in gut ecology: a hidden resilience deficit in industrialised microbiomes*, which combined the IHAT-GUT cohort with astronaut microbiome data and resilience theory. They are retained for transparency and are not needed to reproduce manuscripts A or B.
+`18b_EcologyTables_MASTER.R` and `19`–`22_Paper_Fig*.R` build the tables and figures of an earlier synthesis manuscript, *Tipping points in gut ecology: a hidden resilience deficit in industrialised microbiomes* (https://doi.org/10.21203/rs.3.rs-9981104/v1), which combined the IHAT-GUT cohort with astronaut microbiome data and resilience theory. They are retained for transparency and are not needed to reproduce manuscripts A or B.
 
 ## Notes
 
