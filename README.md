@@ -25,13 +25,11 @@ All inputs are public.
 
 ## Layout and configuration
 
-Each manuscript has its own `config.py`, with different variable names, and the two cannot share a folder. Keep them separate:
+All scripts sit in one folder (`scripts/`, or the repository root) with one shared set of helpers: `config.py` and `config.R` (input and output locations), `fr_helpers.R` (manuscript A), `common.py` and `netlib.py` (manuscript B). Place the input files in `data/`, or set `IHAT_DATA` to the folder that holds them.
 
-    richness_infection/        manuscript A: scripts 00-09, config.py, config.R, fr_helpers.R
-    network_topology/          manuscript B: scripts 10-17 and 11b, config.py, common.py, netlib.py
-
-**A:** inputs are searched in `IHAT_DATA`, then `<package>/data`, then the Desktop; outputs go to `IHAT_OUT` (default the package folder) in `derived/`, `results/`, `figures/` and `work/`.
-**B:** `config.py` points to `mb_full.rds` and `Adverse_Events.csv` (`MB_RDS`, `AE_CSV`) and to a working folder (`WORK`, results in `<WORK>/out/`). Edit the paths at the top of `config.py` for your machine. Importing it changes the working directory to the working folder.
+- **Inputs:** searched in `IHAT_DATA` (or `SI_DATA`), then `data/`, then `Desktop/IHAT_Paper2_RDS`, then the Desktop. `mb_full.rds` and `Adverse_Events.csv` are required. `species_cols.rds` is created by `01_DataPrep.R` and is needed by manuscript A only.
+- **Outputs:** `IHAT_OUT` (or `SI_OUT`), default the repository folder, with `derived/`, `results/`, `figures/` and `work/`. Manuscript B pickles are written to `work/` and its tables and figures to `work/out/`.
+- Importing `config.py` changes the working directory to `work/`; manuscript A scripts use absolute paths from the config and are unaffected.
 
 ## Requirements
 
@@ -59,7 +57,7 @@ Run in numerical order.
 | `08_check_expected.py` | Compare regenerated numbers with the manuscript (exit 0 = all pass) |
 | `09_asv_replication.py` | Independent replication of the day-85 richness–infection association with the R1-only ASV table |
 
-## Manuscript B: scripts 10–17
+## Manuscript B: scripts 10–18
 
 Run in numerical order; `11b` can be run at any point after the inputs are in place.
 
@@ -74,6 +72,7 @@ Run in numerical order; `11b` can be run at any point after the inputs are in pl
 | `15_make_figure.py` | AUC comparison figure |
 | `16_check_expected.py` | Compare regenerated numbers with those reported (exit 0 = all pass) |
 | `17_make_manuscript_figures.py` | Manuscript Figures 1 and 2 (needs steps 10–14) |
+| `18_information_baselines.py` | Exploratory, post hoc supplement. Measures information about infection as held-out log-loss reduction (bits per child) relative to a prevalence-only model, at D1, D15 and D85. Compares covariates plus richness with all-species additive ridge (nested CV) and with boosting at depth 1 (additive) versus depth 2 (pairwise interactions) to test non-additivity. Needs only step 10 (no network). Writes `out/information_baselines.csv`; `SI_REPS` sets the number of CV repeats (default 10) |
 
 ### Estimator sensitivity (`11b_alt_networks.py`)
 
@@ -84,9 +83,9 @@ It rebuilds the day-85 network from the same inputs as scripts 10–12 and compa
 
 Outputs: `network_estimator_results.csv` (Supplementary Table S9) and `network_overlap.json` (edge counts and Jaccard overlap with the graphical-lasso network). The script stops if the data do not match the main analysis (452 children, 488 species columns). `--quick` is a smoke test only. Empirical null p values are redrawn each run and vary slightly.
 
-## Earlier synthesis (scripts 18–22)
+## Earlier synthesis (scripts 18b–22)
 
-`18_EcologyTables_MASTER.R` and `19`–`22_Paper_Fig*.R` build the tables and figures of an earlier synthesis manuscript, *Tipping points in gut ecology: a hidden resilience deficit in industrialised microbiomes*, which combined the IHAT-GUT cohort with astronaut microbiome data and resilience theory. They are retained for transparency and are not needed to reproduce manuscripts A or B.
+`18b_EcologyTables_MASTER.R` and `19`–`22_Paper_Fig*.R` build the tables and figures of an earlier synthesis manuscript, *Tipping points in gut ecology: a hidden resilience deficit in industrialised microbiomes*, which combined the IHAT-GUT cohort with astronaut microbiome data and resilience theory. They are retained for transparency and are not needed to reproduce manuscripts A or B.
 
 ## Notes
 
