@@ -25,10 +25,14 @@ def sha256(path):
 _pdir = os.path.join(config.WORK, 'picrust2_files'); os.makedirs(_pdir, exist_ok=True)
 for _f, _h in FILES.items():
     _p = os.path.join(_pdir, _f)
-    if not os.path.exists(_p):
-        _u = f'https://raw.githubusercontent.com/picrust/picrust2/{COMMIT}/picrust2/default_files/bacteria/{_f}'
-        print('downloading', _u); urllib.request.urlretrieve(_u, _p)
-    assert sha256(_p) == _h, f'checksum mismatch for {_f}: the file differs from the one used in the manuscript'
+    for _try in (1, 2):                      # a partial or stale local copy is deleted and fetched again once
+        if not os.path.exists(_p):
+            _u = f'https://raw.githubusercontent.com/picrust/picrust2/{COMMIT}/picrust2/default_files/bacteria/{_f}'
+            print('downloading', _u); urllib.request.urlretrieve(_u, _p)
+        if sha256(_p) == _h: break
+        print('checksum mismatch for', _f, '- removing the local copy'); os.remove(_p)
+    else:
+        raise SystemExit(f'checksum mismatch for {_f} after a fresh download: the file differs from the one used in the manuscript')
 PICRUST_BASE = _pdir + os.sep
 SPECIES_COLS_RDS = config.SPECIES
 OUT_DIR = config.DERIVED+os.sep
