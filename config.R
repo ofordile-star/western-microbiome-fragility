@@ -2,7 +2,8 @@
 # Input search order (first folder that holds mb_full.rds and species_cols.rds):
 #   1. environment variable IHAT_DATA   2. <package>/data   3. Desktop/IHAT_Paper2_RDS   4. Desktop (also the OneDrive Desktop)
 # The adverse-event file is looked for in the same folders as "Adverse Events.csv" or "Adverse_Events.csv".
-PKG_DIR <- normalizePath(file.path(SCRIPT_DIR, ".."), winslash = "/")
+# scripts may sit in <repo>/scripts or at the repo root; data/ is searched in the repo folder
+PKG_DIR <- normalizePath(if (basename(SCRIPT_DIR) == "scripts") file.path(SCRIPT_DIR, "..") else SCRIPT_DIR, winslash = "/")
 OUT_DIR <- Sys.getenv("IHAT_OUT", unset = PKG_DIR)
 home <- Sys.getenv("USERPROFILE", unset = Sys.getenv("HOME"))
 desk <- c(file.path(home, "Desktop"), file.path(home, "OneDrive", "Desktop"))
