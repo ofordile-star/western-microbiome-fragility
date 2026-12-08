@@ -1,0 +1,66 @@
+# 18_information_baselines.py -- EXPLORATORY, post hoc supplement (not part of the pre-specified four criteria).
+# Question: does the community carry information about infection beyond richness (additive species effects) and beyond additive species effects (non-additive / interaction effects)?
+# Information is measured as held-out log-loss reduction in bits per child relative to a prevalence-only model (a lower bound on mutual information between model output and outcome).
+# Non-additivity is tested with the SAME learner family restricted to additive (depth-1 stumps) vs interaction-capable (depth-2 trees) boosting; hyperparameters are fixed a priori / chosen by internal early stopping.
+# Reads d85.pkl, mb.pkl, sp.pkl (made by 10_). Writes out/information_baselines.csv. Needs steps 10 only (no network).
+import os,sys; sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import config
+exec(config.read('common.py'))
+from sklearn.linear_model import LogisticRegression, LogisticRegressionCV
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.base import BaseEstimator, TransformerMixin
+class Upweight(BaseEstimator,TransformerMixin):
+    # multiplies the first k (covariate+richness) columns after standardisation, so the ridge penalty acts almost only on the taxa block
+    def __init__(self,k=0,w=10.0): self.k=k; self.w=w
+    def fit(self,X,y=None): return self
+    def transform(self,X): X=np.array(X,float); X[:,:self.k]*=self.w; return X
+from sklearn.model_selection import StratifiedKFold
+from sklearn.metrics import roc_auc_score
+REPS=int(os.environ.get('SI_REPS',10)); B=2000; EPS=1e-6; LN2=np.log(2)
+def make_set(tp):
+    m=mb[(mb.timepoints==tp)&mb.Ill_binary.notna()].copy(); Xm=m[sp].values.astype(float)
+    cv=pd.DataFrame({'age':m.age_enrolment,'sex':m.gender_n,'iron':(m.iron_arm=='treatment').astype(int),'dry':(m.season=='dry').astype(int),'depth':np.log(Xm.sum(1))},index=m.index)
+    cv['haz']=m.HAZ_enrolment.fillna(m.HAZ_enrolment.median())
+    cv=pd.concat([cv,pd.get_dummies(m.location,prefix='loc',drop_first=True).astype(int)],axis=1)
+    Cm=np.log(Xm+0.5); Cm=(Cm-Cm.mean(1,keepdims=True))[:,keep]
+    q0=(Xm>0).sum(1).astype(float)
+    return dict(m=m,cv=cv,q0=q0,C=Cm,y=m.Ill_binary.astype(int).values)
+def models(k):
+    return {
+     'base+richness (reference)':(lambda:make_pipeline(StandardScaler(),LogisticRegression(C=0.3,max_iter=3000)),'rich'),
+     'base+richness+all species, additive ridge (nested CV; covariates unpenalised-ish)':(lambda:make_pipeline(StandardScaler(),Upweight(k),LogisticRegressionCV(Cs=np.logspace(-4,0,9),cv=3,scoring='neg_log_loss',max_iter=3000)),'full'),
+     'base+richness+all species, boosting depth 1 (additive)':(lambda:HistGradientBoostingClassifier(max_depth=1,max_iter=300,learning_rate=0.03,min_samples_leaf=20,l2_regularization=1.0,early_stopping=True,validation_fraction=0.2,n_iter_no_change=15,random_state=0),'full'),
+     'base+richness+all species, boosting depth 2 (pairwise interactions)':(lambda:HistGradientBoostingClassifier(max_depth=2,max_iter=300,learning_rate=0.03,min_samples_leaf=20,l2_regularization=1.0,early_stopping=True,validation_fraction=0.2,n_iter_no_change=15,random_state=0),'full')}
+def run(name,sd,y,extra=None):
+    cvd=sd['cv'].copy()
+    if extra is not None: cvd=pd.concat([cvd,extra],axis=1)
+    base=cvd.values.astype(float); F={'rich':np.c_[base,sd['q0']],'full':np.c_[base,sd['q0'],sd['C']]}
+    n=len(y); M=models(F['rich'].shape[1]); loss={k:np.zeros((REPS,n)) for k in ['null']+list(M)}; auc={k:[] for k in M}; pr={k:np.zeros((REPS,n)) for k in M}
+    for r in range(REPS):
+        for tr,te in StratifiedKFold(5,shuffle=True,random_state=r).split(F['rich'],y):
+            p0=np.clip(y[tr].mean(),EPS,1-EPS); loss['null'][r,te]=-(y[te]*np.log(p0)+(1-y[te])*np.log(1-p0))
+            for k,(mk,fs) in M.items():
+                mdl=mk().fit(F[fs][tr],y[tr]); p=np.clip(mdl.predict_proba(F[fs][te])[:,1],EPS,1-EPS); pr[k][r,te]=p
+                loss[k][r,te]=-(y[te]*np.log(p)+(1-y[te])*np.log(1-p))
+        for k in M: auc[k].append(roc_auc_score(y,pr[k][r]))
+        print(name,'rep',r+1,'/',REPS,flush=True)
+    L={k:v.mean(0) for k,v in loss.items()}   # per-child loss averaged over CV repeats
+    g=np.random.default_rng(5); idx=[g.integers(0,n,n) for _ in range(B)]
+    def diff(a,b): # info gain of model b over model a, bits/child, with child-level bootstrap CI
+        d=(L[a]-L[b])/LN2; bs=np.array([d[i].mean() for i in idx]); return d.mean(),np.percentile(bs,2.5),np.percentile(bs,97.5)
+    ref='base+richness (reference)'; add='base+richness+all species, additive ridge (nested CV; covariates unpenalised-ish)'; d1='base+richness+all species, boosting depth 1 (additive)'; d2='base+richness+all species, boosting depth 2 (pairwise interactions)'
+    rows=[dict(analysis=name,model='prevalence only',n=n,events=int(y.sum()),auc=0.5,bits_vs_null=0.0,contrast='',d_bits=np.nan,lo=np.nan,hi=np.nan)]
+    for k in M:
+        bn=((L['null']-L[k])/LN2).mean(); rows.append(dict(analysis=name,model=k,n=n,events=int(y.sum()),auc=np.mean(auc[k]),bits_vs_null=bn,contrast='',d_bits=np.nan,lo=np.nan,hi=np.nan))
+    for lab,a,b in (('species beyond richness (ridge vs reference)',ref,add),('NON-ADDITIVITY: depth 2 vs depth 1',d1,d2)):
+        m_,lo,hi=diff(a,b); rows.append(dict(analysis=name,model='CONTRAST',n=n,events=int(y.sum()),auc=np.nan,bits_vs_null=np.nan,contrast=lab,d_bits=m_,lo=lo,hi=hi))
+    return rows
+if __name__=='__main__':
+    which=os.environ.get('SI_SETS','D1,D15,D85F').split(','); rows=[]
+    if 'D1' in which: s=make_set('D1'); rows+=run('D1 sample -> any infection (forward; primary)',s,s['y'])
+    if 'D15' in which: s=make_set('D15'); rows+=run('D15 sample -> any infection',s,s['y'])
+    if 'D85F' in which:
+        s=make_set('D85'); assert len(s['m'])==452; dd=d.copy(); assert (dd.rand_no.values==s['m'].rand_no.values).all(); dd.index=s['m'].index
+        rows+=run('D85 sample -> infection after D85 (forward, adj prior illness; LOW POWER, 53 events)',s,dd.post_any.values,extra=pd.DataFrame({'pre_n':dd.pre_n,'recent14':dd.recent14},index=dd.index))
+    R=pd.DataFrame(rows); R.to_csv('out/information_baselines.csv',index=False); print(R.round(4).to_string())
