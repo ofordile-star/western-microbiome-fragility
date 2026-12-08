@@ -1,0 +1,38 @@
+# fr_helpers.R -- helper functions for FR_analysis.R (plan v3, 1 Oct 2026)
+
+# Hill numbers of order q from a count/abundance vector (zeros and NAs ignored)
+hill <- function(x, q) {
+  x <- x[!is.na(x) & x > 0]
+  if (length(x) == 0) return(NA_real_)
+  p <- x / sum(x)
+  if (q == 0) return(length(p))
+  if (q == 1) return(exp(-sum(p * log(p))))
+  sum(p^q)^(1 / (1 - q))
+}
+
+# Similarity-sensitive Hill number (Leinster & Cobbold 2012): x = abundances,
+# Z = species x species similarity matrix (1 on the diagonal, values in [0,1]).
+hill_sim <- function(x, Z, q) {
+  keep <- !is.na(x) & x > 0
+  if (!any(keep)) return(NA_real_)
+  p  <- x[keep] / sum(x[keep])
+  Zp <- as.numeric(Z[keep, keep, drop = FALSE] %*% p)
+  if (q == 0) return(sum(p / Zp))
+  if (q == 1) return(exp(-sum(p * log(Zp))))
+  sum(p * Zp^(q - 1))^(1 / (1 - q))
+}
+
+# Redundancy index: naive Hill / similarity-sensitive Hill (>= 1; larger = more redundancy)
+redundancy_ratio <- function(x, Z, q) hill(x, q) / hill_sim(x, Z, q)
+
+# Rarefied richness at depth n (sampling without replacement); NA if sample has < n counts
+rarefy_richness <- function(counts, n, seed = 1) {
+  counts <- counts[!is.na(counts)]
+  if (sum(counts) < n) return(NA_real_)
+  set.seed(seed)
+  idx <- rep.int(seq_along(counts), times = as.integer(counts))
+  length(unique(sample(idx, n, replace = FALSE)))
+}
+
+# Benjamini-Hochberg wrapper
+bh <- function(p) p.adjust(p, method = "BH")
